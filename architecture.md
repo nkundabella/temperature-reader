@@ -1,15 +1,18 @@
 # System Architecture — Nkunda Isabella
 
+![System architecture diagram](system_architecture.png)
+
 ## Data Flow
 
 ```mermaid
 flowchart LR
-    TS[DHT11 Sensor\n5V · GND · D2] --> AU[Arduino Uno]
-    AU --> LCD[16x2 I2C LCD\nRow 1: Name\nRow 2: Temperature]
-    AU --> USB[USB Serial\n9600 baud · JSON]
-    USB --> PC[PC · serial_bridge.py\nSerial RX + MQTT TX]
-    PC --> BROKER[MQTT Broker · VPS\nTCP port 1883]
-    BROKER --> DASH[Web Dashboard\ndashboard/index.html\nWebSocket port 9001]
+    TS[DHT11 Sensor] --> AU[Arduino Uno]
+    AU --> LCD[16x2 I2C LCD]
+    AU --> USB[USB Serial 9600 baud JSON]
+    USB --> PC[PC temperature_monitor.py]
+    PC --> BROKER[MQTT Broker VPS port 1883]
+    BROKER --> DASH[VPS dashboard.py port 9259]
+    BROKER --> SUB[mosquitto_sub verify]
 ```
 
 ## Block Diagram
@@ -17,17 +20,17 @@ flowchart LR
 ```
 +------------------+        I2C (A4/A5)      +------------------+
 |   DHT11 Sensor   |                          |  16x2 LCD Module |
-|   VCC → 3.3':::::::::::::::::::::::::::::::::::::::::::::;;;;V ✓    |                          |  I2C Backpack    |
+|   VCC → 5V       |                          |  I2C Backpack    |
 |   DATA → D2      |                          +--------+---------+
 +--------+---------+                                   ^
          | D2                                          | SDA/SCL
          v                                             |
 +--------------------------------------------------------+
 |                    Arduino Uno                         |
-|  - Read DHT11 temperature + humidity every 2 s         |
-|  - Display candidate name on LCD row 1 (scroll >16ch) |
+|  - Read DHT11 temperature every 2 s                    |
+|  - Display candidate name on LCD row 1 (scroll >16ch)  |
 |  - Display temperature on LCD row 2                    |
-|  - Send JSON over USB serial: 9600 baud               |
+|  - Send JSON over USB serial: 9600 baud                |
 +---------------------------+----------------------------+
                             |
                      USB Serial · 9600 baud
@@ -35,7 +38,7 @@ flowchart LR
                             |
                             v
 +--------------------------------------------------------+
-|              PC · serial_bridge.py                     |
+|         PC · temperature_monitor.py                    |
 |  - Read serial JSON lines                              |
 |  - Print live readings to terminal                     |
 |  - Publish to MQTT: nkunda-isabella/temperature/live   |
@@ -47,19 +50,13 @@ flowchart LR
 +--------------------------------------------------------+
 |              MQTT Broker (VPS)                         |
 |  Topic: nkunda-isabella/temperature/live  (retained)   |
-|  Topic: nkunda-isabella/temperature/log               |
 +---------+----------------------------------------------+
-          |
-  MQTT over WebSocket · port 9001
           |
           v
 +--------------------------------------------------------+
-|         dashboard/index.html (browser)                 |
-|  - Subscribes to nkunda-isabella/temperature/live      |
-|  - Live arc gauge · humidity bar                       |
-|  - Min/Max/Count stats                                 |
-|  - Scrolling temperature chart (30 readings)           |
-|  - Timestamped reading log                             |
+|         VPS · dashboard.py (Flask port 9259)           |
+|  - Subscribes to MQTT topic                            |
+|  - Serves web dashboard at http://VPS:9259             |
 +--------------------------------------------------------+
 ```
 
@@ -67,13 +64,12 @@ flowchart LR
 
 | Link | Protocol | Settings |
 |------|----------|----------|
-| DHT11 → Arduino | 1-wire digital | Single data wire, D2 |
+| DHT11 → Arduino | 1-wire digital | Data wire on D2 |
 | Arduino → LCD | I2C | A4 (SDA), A5 (SCL), address 0x27 |
 | Arduino → PC | **USB Serial (UART)** | 9600 baud, 8N1, JSON lines |
 | PC → MQTT Broker | **MQTT over TCP** | Port 1883 |
-| Browser → MQTT Broker | **MQTT over WebSocket** | Port 9001 |
-| MQTT live topic | `nkunda-isabella/temperature/live` | Retained, QoS 0 |
-| MQTT log topic | `nkunda-isabella/temperature/log` | Not retained, QoS 0 |
+| Browser → Dashboard | **HTTP** | VPS port 9259 |
+| MQTT topic | `nkunda-isabella/temperature/live` | Retained, QoS 0 |
 
 ## Assignment Checklist
 
@@ -81,5 +77,4 @@ flowchart LR
 - [x] **(b)** Arduino program — temperature reading, I2C LCD, serial TX
 - [x] **(c)** Horizontal scrolling when name exceeds 16 characters
 - [x] **(d)** PC-side program: serial read, MQTT publish, real-time display
-- [x] **(d+)** Real-time web dashboard with live chart and log
 - [x] **(e)** Serial port name + MQTT topic documented above

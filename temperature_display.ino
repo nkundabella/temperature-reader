@@ -3,7 +3,7 @@
  * Board: Arduino Uno
  *
  * Wiring:
- *   DHT11 VCC   -> 3.3V
+ *   DHT11 VCC   -> 5V
  *   DHT11 GND   -> GND
  *   DHT11 DATA  -> D2
  *   I2C LCD     -> SDA (A4), SCL (A5), VCC (5V), GND

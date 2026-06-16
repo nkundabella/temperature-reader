@@ -5,9 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Temperature Monitor</title>
 
-  <!-- MQTT over WebSocket (uses public CDN) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
-
   <style>
     /* ── Tokens ──────────────────────────────────────────────── */
     :root {
@@ -372,8 +369,8 @@
 <!-- Connecting overlay -->
 <div id="overlay">
   <div class="spinner"></div>
-  <strong>Connecting to MQTT broker…</strong>
-  <p id="overlay-msg">Waiting for sensor data</p>
+  <strong>Waiting for temperature data…</strong>
+  <p id="overlay-msg">Start temperature_monitor.py on your PC</p>
 </div>
 
 <div class="shell">
@@ -479,79 +476,40 @@
 
   <footer>
     <p>Designed &amp; built by <strong>Nkunda Isabella</strong> · MQTT topic: <strong>nkunda-isabella/temperature/live</strong></p>
-    <p style="margin-top:4px">Serial communication: Arduino Uno → USB 9600 baud → PC → MQTT Broker (VPS)</p>
+    <p style="margin-top:4px">Arduino Uno → USB 9600 baud → PC → MQTT (1883) → Dashboard (9259)</p>
   </footer>
 
 </div><!-- /shell -->
 
 <script>
-/* ============================================================
-   Configuration — edit BROKER_HOST to match your VPS
-   WebSocket MQTT port is usually 9001 (not 1883)
-   ============================================================ */
-const CONFIG = {
-  broker   : "157.173.101.159",  
-  port     : 9001,                        // ← WebSocket port on your MQTT broker (mosquitto default: 9001)
-  topic    : "nkunda-isabella/temperature/live",
-  clientId : "isabella-dashboard-" + Math.random().toString(16).slice(2, 8),
-};
+const POLL_MS = 2000;
 
-/* ============================================================
-   State
-   ============================================================ */
 const MAX_POINTS = 30;
-let history  = [];   // { temp, hum, ts }
+let history  = [];
 let sessMin  = Infinity;
 let sessMax  = -Infinity;
 let count    = 0;
 let firstMsg = false;
-
-/* ============================================================
-   MQTT
-   ============================================================ */
-const client = new Paho.MQTT.Client(CONFIG.broker, CONFIG.port, CONFIG.clientId);
-
-client.onConnectionLost = (resp) => {
-  setStatus("disconnected");
-  if (resp.errorCode !== 0) {
-    document.getElementById("overlay-msg").textContent = "Lost connection — retrying…";
-    document.getElementById("overlay").classList.remove("hidden");
-    setTimeout(connect, 3000);
-  }
-};
-
-client.onMessageArrived = (msg) => {
-  try {
-    const data = JSON.parse(msg.payloadString);
-    if (data.temperature_c == null) return;
-    handleReading(data.temperature_c, data.humidity ?? null);
-  } catch (e) {}
-};
-
-function connect() {
-  client.connect({
-    onSuccess : onConnect,
-    onFailure : (e) => {
-      document.getElementById("overlay-msg").textContent =
-        "Cannot reach broker at " + CONFIG.broker + " — check config.";
-      setTimeout(connect, 5000);
-    },
-    useSSL : false,
-    timeout : 8,
-  });
-}
-
-function onConnect() {
-  client.subscribe(CONFIG.topic);
-  setStatus("live");
-  document.getElementById("overlay").classList.add("hidden");
-}
 
 function setStatus(state) {
   const dot  = document.getElementById("status-dot");
   const text = document.getElementById("status-text");
   dot.className  = "status-dot " + (state === "live" ? "live" : state === "error" ? "error" : "");
   text.textContent = state === "live" ? "Live" : state === "disconnected" ? "Disconnected" : "Connecting";
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/api/reading");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.temperature_c == null) return;
+    handleReading(data.temperature_c, data.humidity ?? null);
+    setStatus("live");
+    document.getElementById("overlay").classList.add("hidden");
+  } catch (e) {
+    setStatus("disconnected");
+  }
 }
 
 /* ============================================================
@@ -709,7 +667,8 @@ document.addEventListener("DOMContentLoaded", () => {
       <stop offset="0%"   stop-color="#826eff"/>
       <stop offset="100%" stop-color="#ff8c6b"/>
     </linearGradient>`;
-  connect();
+  poll();
+  setInterval(poll, POLL_MS);
 });
 
 /* ── Log ── */

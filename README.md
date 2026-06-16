@@ -1,139 +1,19 @@
-# Nkunda Isabella · Temperature Display & MQTT Monitoring
+Temperature Display & MQTT Monitoring
 
-**Embedded system:** DHT11 → Arduino Uno → I2C LCD + USB Serial → PC → MQTT Broker → Web Dashboard
-
----
-
-## ⚠️ Critical Wiring Fix
-
-**DHT11 VCC must be connected to 5V, NOT 3.3V.**
-Using 3.3V causes the sensor to return NaN, producing the error output:
-`{"temperature_c":null,"status":"error"}`
+**Embedded system:** DHT11 → Arduino Uno → I2C LCD + USB Serial → PC → MQTT Broker → Flask Dashboard (VPS :9259)
 
 ---
 
 ## System Flow
 
 ```
-DHT11 Sensor → Arduino Uno → 16×2 LCD  (display)
+DHT11 → Arduino Uno → LCD + USB Serial (9600)
                            ↓
-                        USB Serial (9600 baud)
+              PC: temperature_monitor.py
                            ↓
-                      PC serial_bridge.py
+              MQTT Broker (VPS :1883)
                            ↓
-                     MQTT Broker (VPS)
-                     Topic: nkunda-isabella/temperature/live
-                           ↓
-                    dashboard/index.html
-                    (real-time web dashboard)
-```
-
----
-
-## Part 1 — Arduino Setup
-
-### Required Libraries (Arduino IDE → Manage Libraries)
-- **DHT sensor library** by Adafruit
-- **Adafruit Unified Sensor** (dependency)
-- **LiquidCrystal I2C** by Frank de Brabander
-
-### Wiring
-
-| Component | Pin | Arduino Uno |
-|-----------|-----|-------------|
-| DHT11 VCC | + | **5V** ← use 5V, not 3.3V |
-| DHT11 GND | - | GND |
-| DHT11 DATA | out | **D2** |
-| LCD VCC | + | **5V** |
-| LCD GND | - | GND |
-| LCD SDA | SDA | **A4** |
-| LCD SCL | SCL | **A5** |
-
-### Upload Steps
-1. Open `arduino/temperature_display/temperature_display.ino`
-2. Board: **Arduino Uno** · Port: correct COM port
-3. Upload — LCD should show **Nkunda Isabella** on row 1, temperature on row 2
-
----
-
-## Part 2 — PC Client Setup
-
-```powershell
-cd pc_client
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-copy config.example.env .env
-```
-
-Edit `.env`:
-```env
-SERIAL_PORT=COM3
-SERIAL_BAUD=9600
-MQTT_BROKER=your.vps.ip.or.domain
-MQTT_PORT=1883
-MQTT_TOPIC=nkunda-isabella/temperature/live
-MQTT_TOPIC_LOG=nkunda-isabella/temperature/log
-```
-
-Run the bridge:
-```powershell
-python serial_bridge.py
-```
-
----
-
-## Part 3 — Dashboard
-
-1. Open `dashboard/index.html` in **any browser** (no web server needed — just double-click it)
-2. Edit the config at the top of the `<script>` block:
-   ```js
-   const CONFIG = {
-     broker : "your.vps.ip.or.domain",   // ← your VPS IP
-     port   : 9001,                        // ← WebSocket port (Mosquitto default)
-     topic  : "nkunda-isabella/temperature/live",
-   };
-   ```
-3. The dashboard connects over MQTT WebSocket and shows:
-   - Live temperature arc gauge
-   - Humidity bar
-   - Min / Max / Reading count statistics
-   - Scrolling live chart (last 30 readings)
-   - Timestamped reading log
-
-> **Note:** Your MQTT broker (Mosquitto) must have WebSocket support enabled on port 9001.
-> Add to `mosquitto.conf`:
-> ```
-> listener 9001
-> protocol websockets
-> ```
-
----
-
-## Communication Names
-
-| Link | Protocol | Details |
-|------|----------|---------|
-| Arduino → PC | **USB Serial (UART)** | 9600 baud, 8N1, JSON lines |
-| PC → MQTT Broker | **MQTT over TCP** | Port 1883 |
-| Browser → MQTT Broker | **MQTT over WebSocket** | Port 9001 |
-| MQTT publish topic | `nkunda-isabella/temperature/live` | Live readings (retained) |
-| MQTT log topic | `nkunda-isabella/temperature/log` | All readings (not retained) |
-
-### Serial Message Format
-```json
-{"temperature_c":24.5,"humidity":58.0,"status":"ok"}
-```
-
-### MQTT Message Format
-```json
-{
-  "temperature_c": 24.5,
-  "humidity": 58.0,
-  "timestamp": "2026-06-16T12:34:56.789Z",
-  "candidate": "Nkunda Isabella",
-  "source": "arduino_uno"
-}
+              VPS: dashboard.py (:9259)
 ```
 
 ---
@@ -141,19 +21,115 @@ python serial_bridge.py
 ## Project Structure
 
 ```
-temp-reading/
-├── arduino/
-│   └── temperature_display/
-│       └── temperature_display.ino   ← Arduino sketch
-├── pc_client/
-│   ├── serial_bridge.py              ← reads serial, publishes to MQTT
-│   ├── requirements.txt
-│   └── config.example.env
-├── dashboard/
-│   └── index.html                    ← real-time web dashboard
-├── docs/
-│   └── architecture.md
+temperature-reading/
+├── temperature_display.ino      # Arduino sketch (Part 1)
+├── temperature_monitor.py       # PC: serial read + MQTT publish (Part 2)
+├── dashboard.py                 # VPS: Flask UI on port 9259
+├── dashboard.html               # Web dashboard (your CSS)
+├── architecture.md              # Part (a) diagram
+├── system_architecture.png      # Part (b) diagram
+├── WIN_20260616_11_57_41_Pro.jpg
+├── requirements.txt
 └── README.md
+```
+
+---
+
+## Part 1 — Arduino
+
+### Libraries (Arduino IDE → Manage Libraries)
+- DHT sensor library (Adafruit)
+- Adafruit Unified Sensor
+- LiquidCrystal I2C (Frank de Brabander)
+
+### Wiring
+
+| Component | Arduino Uno |
+|-----------|-------------|
+| DHT11 VCC | **3.3V** |
+| DHT11 GND | GND |
+| DHT11 DATA | **D2** |
+| LCD VCC | 5V |
+| LCD GND | GND |
+| LCD SDA | A4 |
+| LCD SCL | A5 |
+
+### Upload
+1. Open `temperature_display.ino`
+2. Board: Arduino Uno · Port: your COM port
+3. Upload — row 1 shows name (scrolls if >16 chars), row 2 shows temperature
+
+---
+
+## Part 2 — PC Monitor
+
+Edit the top of `temperature_monitor.py`:
+
+```python
+SERIAL_PORT = "COM3"              # your Arduino COM port
+MQTT_BROKER = "157.173.101.159"   # your VPS IP
+MQTT_TOPIC  = "nkunda-isabella/temperature/live"
+```
+
+Install and run:
+
+```powershell
+pip install -r requirements.txt
+python temperature_monitor.py
+```
+
+Terminal prints live readings and publishes to MQTT on port **1883**.
+
+---
+
+## Part 3 — VPS Dashboard
+
+On the VPS (where Mosquitto runs):
+
+```bash
+pip install -r requirements.txt
+python dashboard.py
+```
+
+Open: `http://157.173.101.159:9259`
+
+Ensure port **9259** is open in your firewall.
+
+---
+
+## Verify MQTT
+
+```bash
+mosquitto_sub -h 157.173.101.159 -p 1883 -t "nkunda-isabella/temperature/live" -v
+```
+
+If this shows JSON every ~2 s, MQTT is working. The dashboard reads the same topic.
+
+---
+
+## Communication Names
+
+| Link | Details |
+|------|---------|
+| Arduino → PC | USB Serial, **9600 baud**, JSON |
+| PC → Broker | MQTT TCP, port **1883** |
+| Browser → Dashboard | HTTP, port **9259** |
+| MQTT topic | `nkunda-isabella/temperature/live` |
+
+### Serial format
+```json
+{"temperature_c":24.5,"humidity":58.0,"status":"ok"}
+```
+
+### MQTT payload
+```json
+{
+  "temperature_c": 24.5,
+  "humidity": 58.0,
+  "timestamp": "2026-06-16T12:34:56.789Z",
+  "candidate": "Nkunda Isabella Akamanzi",
+  "source": "arduino_uno"
+}
 ```
 
 ---
@@ -162,7 +138,7 @@ temp-reading/
 
 | Problem | Fix |
 |---------|-----|
-| `{"temperature_c":null,"status":"error"}` | DHT11 wired to 3.3V → move to **5V** |
-| LCD blank | Adjust contrast pot on I2C backpack; try address `0x3F` |
-| Serial bridge can't open port | Check COM port in Device Manager |
-| Dashboard says "Connecting…" | Check broker IP/port; ensure WebSocket listener on port 9001 |
+| LCD blank | Adjust contrast; try I2C address `0x3F` |
+| Cannot open COM port | Check Device Manager for correct port |
+| mosquitto_sub shows nothing | Run `temperature_monitor.py` on PC with Arduino connected |
+| Dashboard empty | Run `dashboard.py` on VPS; open port 9259 |
