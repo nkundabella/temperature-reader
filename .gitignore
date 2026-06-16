@@ -1,0 +1,5 @@
+pc_client/.env
+pc_client/venv/
+pc_client/__pycache__/
+*.pyc
+.DS_Store

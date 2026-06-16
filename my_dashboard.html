@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Temperature Monitor</title>
+
+  <!-- MQTT over WebSocket (uses public CDN) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+
+  <style>
+    /* ── Tokens ──────────────────────────────────────────────── */
+    :root {
+      --bg:         #0b0d17;
+      --bg2:        #12152a;
+      --card:       #181c35;
+      --card2:      #1e2340;
+      --border:     rgba(130,110,255,0.18);
+      --accent:     #826eff;
+      --accent2:    #c084fc;
+      --warm:       #ff8c6b;
+      --cool:       #67e8f9;
+      --text:       #e8e6ff;
+      --muted:      #7c7a9e;
+      --success:    #4ade80;
+      --danger:     #f87171;
+      --glow:       0 0 40px rgba(130,110,255,0.25);
+    }
+
+    /* ── Reset ───────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* ── Ambient orbs ────────────────────────────────────────── */
+    .orb {
+      position: fixed;
+      border-radius: 50%;
+      filter: blur(80px);
+      opacity: 0.18;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .orb-1 { width: 500px; height: 500px; top: -120px; left: -120px; background: var(--accent); }
+    .orb-2 { width: 380px; height: 380px; bottom: -80px; right: -60px; background: var(--accent2); }
+    .orb-3 { width: 280px; height: 280px; top: 40%; left: 55%; background: var(--cool); opacity: 0.10; }
+
+    /* ── Layout ──────────────────────────────────────────────── */
+    .shell {
+      position: relative;
+      z-index: 1;
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 40px 24px 60px;
+    }
+
+    /* ── Header ──────────────────────────────────────────────── */
+    header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 48px;
+    }
+    .header-left h1 {
+      font-size: clamp(1.5rem, 3vw, 2rem);
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      line-height: 1.1;
+    }
+    .header-left h1 span {
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .header-left p {
+      margin-top: 6px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .status-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 8px 16px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .status-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      transition: background 0.4s;
+    }
+    .status-dot.live { background: var(--success); box-shadow: 0 0 6px var(--success); animation: pulse 2s infinite; }
+    .status-dot.error { background: var(--danger); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0.4; }
+    }
+
+    /* ── Hero temp gauge ─────────────────────────────────────── */
+    .hero {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      margin-bottom: 28px;
+    }
+    @media (max-width: 620px) { .hero { grid-template-columns: 1fr; } }
+
+    .gauge-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 36px 32px;
+      box-shadow: var(--glow);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .gauge-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), var(--accent2), transparent);
+    }
+
+    /* SVG arc gauge */
+    .arc-wrap { position: relative; width: 200px; height: 120px; }
+    .arc-wrap svg { width: 100%; height: 100%; overflow: visible; }
+    .arc-track { fill: none; stroke: var(--card2); stroke-width: 14; stroke-linecap: round; }
+    .arc-fill  { fill: none; stroke-width: 14; stroke-linecap: round;
+                  stroke-dasharray: 251; stroke-dashoffset: 251;
+                  transition: stroke-dashoffset 1s cubic-bezier(.4,0,.2,1), stroke 0.6s; }
+    .arc-temp-label {
+      position: absolute;
+      bottom: -4px; left: 50%;
+      transform: translateX(-50%);
+      font-size: 3rem;
+      font-weight: 800;
+      letter-spacing: -2px;
+      line-height: 1;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      transition: all 0.6s;
+    }
+    .unit-label {
+      font-size: 0.95rem;
+      color: var(--muted);
+      margin-top: 10px;
+      letter-spacing: 0.08em;
+    }
+    .gauge-title {
+      font-size: 0.72rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 20px;
+    }
+
+    /* Humidity card */
+    .hum-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 36px 32px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+      overflow: hidden;
+    }
+    .hum-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--cool), transparent);
+    }
+    .hum-title {
+      font-size: 0.72rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .hum-value {
+      font-size: 3.6rem;
+      font-weight: 800;
+      letter-spacing: -2px;
+      color: var(--cool);
+      line-height: 1;
+      transition: all 0.6s;
+    }
+    .hum-value span { font-size: 1.4rem; font-weight: 400; }
+    .hum-bar-wrap {
+      margin-top: 20px;
+      background: var(--card2);
+      border-radius: 999px;
+      height: 6px;
+      overflow: hidden;
+    }
+    .hum-bar {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--cool), var(--accent2));
+      width: 0%;
+      transition: width 1s cubic-bezier(.4,0,.2,1);
+    }
+    .hum-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    /* ── Stats row ───────────────────────────────────────────── */
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+    @media (max-width: 480px) { .stats { grid-template-columns: 1fr 1fr; } }
+
+    .stat-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .stat-label { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; }
+    .stat-value { font-size: 1.6rem; font-weight: 700; margin-top: 4px; letter-spacing: -0.5px; }
+    .stat-sub   { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
+
+    /* ── Chart ───────────────────────────────────────────────── */
+    .chart-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 28px 28px 20px;
+      margin-bottom: 28px;
+      position: relative;
+      overflow: hidden;
+    }
+    .chart-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    }
+    .chart-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+    }
+    .chart-header h2 { font-size: 0.9rem; font-weight: 600; }
+    .chart-header p  { font-size: 0.72rem; color: var(--muted); }
+    #chart-canvas    { width: 100%; height: 180px; display: block; }
+
+    /* ── Log ─────────────────────────────────────────────────── */
+    .log-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 24px 24px 12px;
+    }
+    .log-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .log-header h2 { font-size: 0.9rem; font-weight: 600; }
+    .log-clear {
+      font-size: 0.72rem; color: var(--muted); background: none; border: none;
+      cursor: pointer; text-decoration: underline;
+    }
+    .log-clear:hover { color: var(--text); }
+    #log-list {
+      list-style: none;
+      max-height: 200px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--card2) transparent;
+    }
+    #log-list li {
+      display: flex;
+      gap: 16px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.82rem;
+      align-items: center;
+      animation: fadeIn 0.3s ease;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+    #log-list li:last-child { border-bottom: none; }
+    .log-time { color: var(--muted); min-width: 70px; font-size: 0.75rem; }
+    .log-temp { font-weight: 600; color: var(--accent2); }
+    .log-hum  { color: var(--cool); }
+    .log-badge {
+      margin-left: auto;
+      font-size: 0.65rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(130,110,255,0.15);
+      color: var(--accent);
+      border: 1px solid rgba(130,110,255,0.25);
+    }
+
+    /* ── Footer ──────────────────────────────────────────────── */
+    footer {
+      margin-top: 48px;
+      text-align: center;
+      font-size: 0.72rem;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+    }
+    footer strong { color: var(--accent2); font-weight: 600; }
+
+    /* ── Connecting overlay ──────────────────────────────────── */
+    #overlay {
+      position: fixed; inset: 0;
+      background: rgba(11,13,23,0.92);
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      backdrop-filter: blur(8px);
+      transition: opacity 0.5s;
+    }
+    #overlay.hidden { opacity: 0; pointer-events: none; }
+    .spinner {
+      width: 48px; height: 48px;
+      border: 3px solid var(--card2);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #overlay p { color: var(--muted); font-size: 0.85rem; }
+    #overlay strong { color: var(--text); font-size: 1rem; }
+  </style>
+</head>
+<body>
+
+<!-- Ambient glow -->
+<div class="orb orb-1"></div>
+<div class="orb orb-2"></div>
+<div class="orb orb-3"></div>
+
+<!-- Connecting overlay -->
+<div id="overlay">
+  <div class="spinner"></div>
+  <strong>Connecting to MQTT broker…</strong>
+  <p id="overlay-msg">Waiting for sensor data</p>
+</div>
+
+<div class="shell">
+
+  <!-- Header -->
+  <header>
+    <div class="header-left">
+      <h1><span>Temp Monitor</span></h1>
+      <p>nkunda-isabella/temperature/live · Arduino Uno × DHT11</p>
+    </div>
+    <div class="status-pill">
+      <div class="status-dot" id="status-dot"></div>
+      <span id="status-text">Connecting</span>
+    </div>
+  </header>
+
+  <!-- Hero cards -->
+  <div class="hero">
+    <!-- Arc gauge -->
+    <div class="gauge-card">
+      <div class="gauge-title">Temperature</div>
+      <div class="arc-wrap">
+        <svg viewBox="0 0 200 120">
+          <!-- half-circle path: radius 80, centre 100,110 -->
+          <path class="arc-track"
+            d="M 20,110 A 80,80 0 0,1 180,110"
+            stroke-dasharray="251" stroke-dashoffset="0"
+          />
+          <path class="arc-fill" id="arc-fill"
+            d="M 20,110 A 80,80 0 0,1 180,110"
+            stroke="url(#arcGrad)"
+          />
+          <defs>
+            <linearGradient id="arcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%"   stop-color="#826eff"/>
+              <stop offset="100%" stop-color="#c084fc"/>
+            </linearGradient>
+          </defs>
+        </svg>
+        <div class="arc-temp-label" id="temp-big">--</div>
+      </div>
+      <div class="unit-label">°C · Celsius</div>
+    </div>
+
+    <!-- Humidity -->
+    <div class="hum-card">
+      <div>
+        <div class="hum-title">Humidity</div>
+        <div class="hum-value" id="hum-big">--<span> %</span></div>
+      </div>
+      <div>
+        <div class="hum-bar-wrap"><div class="hum-bar" id="hum-bar"></div></div>
+        <div class="hum-meta"><span>0%</span><span>100%</span></div>
+      </div>
+      <div style="font-size:0.75rem;color:var(--muted);margin-top:12px;">
+        Relative humidity — DHT11 sensor
+      </div>
+    </div>
+  </div>
+
+  <!-- Stats row -->
+  <div class="stats">
+    <div class="stat-card">
+      <div class="stat-label">Min Temp</div>
+      <div class="stat-value" id="stat-min" style="color:var(--cool)">--</div>
+      <div class="stat-sub">session low</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Max Temp</div>
+      <div class="stat-value" id="stat-max" style="color:var(--warm)">--</div>
+      <div class="stat-sub">session high</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Readings</div>
+      <div class="stat-value" id="stat-count" style="color:var(--accent2)">0</div>
+      <div class="stat-sub">total this session</div>
+    </div>
+  </div>
+
+  <!-- Chart -->
+  <div class="chart-card">
+    <div class="chart-header">
+      <div>
+        <h2>Live Temperature History</h2>
+        <p>Last 30 readings · updated every 2 s</p>
+      </div>
+    </div>
+    <canvas id="chart-canvas"></canvas>
+  </div>
+
+  <!-- Log -->
+  <div class="log-card">
+    <div class="log-header">
+      <h2>Reading Log</h2>
+      <button class="log-clear" onclick="clearLog()">Clear</button>
+    </div>
+    <ul id="log-list">
+      <li style="color:var(--muted);font-size:0.8rem;justify-content:center;padding:20px 0">
+        Waiting for readings from Arduino…
+      </li>
+    </ul>
+  </div>
+
+  <footer>
+    <p>Designed &amp; built by <strong>Nkunda Isabella</strong> · MQTT topic: <strong>nkunda-isabella/temperature/live</strong></p>
+    <p style="margin-top:4px">Serial communication: Arduino Uno → USB 9600 baud → PC → MQTT Broker (VPS)</p>
+  </footer>
+
+</div><!-- /shell -->
+
+<script>
+/* ============================================================
+   Configuration — edit BROKER_HOST to match your VPS
+   WebSocket MQTT port is usually 9001 (not 1883)
+   ============================================================ */
+const CONFIG = {
+  broker   : "157.173.101.159",  
+  port     : 9001,                        // ← WebSocket port on your MQTT broker (mosquitto default: 9001)
+  topic    : "nkunda-isabella/temperature/live",
+  clientId : "isabella-dashboard-" + Math.random().toString(16).slice(2, 8),
+};
+
+/* ============================================================
+   State
+   ============================================================ */
+const MAX_POINTS = 30;
+let history  = [];   // { temp, hum, ts }
+let sessMin  = Infinity;
+let sessMax  = -Infinity;
+let count    = 0;
+let firstMsg = false;
+
+/* ============================================================
+   MQTT
+   ============================================================ */
+const client = new Paho.MQTT.Client(CONFIG.broker, CONFIG.port, CONFIG.clientId);
+
+client.onConnectionLost = (resp) => {
+  setStatus("disconnected");
+  if (resp.errorCode !== 0) {
+    document.getElementById("overlay-msg").textContent = "Lost connection — retrying…";
+    document.getElementById("overlay").classList.remove("hidden");
+    setTimeout(connect, 3000);
+  }
+};
+
+client.onMessageArrived = (msg) => {
+  try {
+    const data = JSON.parse(msg.payloadString);
+    if (data.temperature_c == null) return;
+    handleReading(data.temperature_c, data.humidity ?? null);
+  } catch (e) {}
+};
+
+function connect() {
+  client.connect({
+    onSuccess : onConnect,
+    onFailure : (e) => {
+      document.getElementById("overlay-msg").textContent =
+        "Cannot reach broker at " + CONFIG.broker + " — check config.";
+      setTimeout(connect, 5000);
+    },
+    useSSL : false,
+    timeout : 8,
+  });
+}
+
+function onConnect() {
+  client.subscribe(CONFIG.topic);
+  setStatus("live");
+  document.getElementById("overlay").classList.add("hidden");
+}
+
+function setStatus(state) {
+  const dot  = document.getElementById("status-dot");
+  const text = document.getElementById("status-text");
+  dot.className  = "status-dot " + (state === "live" ? "live" : state === "error" ? "error" : "");
+  text.textContent = state === "live" ? "Live" : state === "disconnected" ? "Disconnected" : "Connecting";
+}
+
+/* ============================================================
+   Data handling
+   ============================================================ */
+function handleReading(temp, hum) {
+  const now = new Date();
+  count++;
+  if (temp < sessMin) sessMin = temp;
+  if (temp > sessMax) sessMax = temp;
+
+  history.push({ temp, hum, ts: now });
+  if (history.length > MAX_POINTS) history.shift();
+
+  updateGauge(temp);
+  updateHumidity(hum);
+  updateStats(temp);
+  updateChart();
+  addLogEntry(temp, hum, now);
+}
+
+/* ── Gauge ── */
+function updateGauge(temp) {
+  const el   = document.getElementById("temp-big");
+  const arc  = document.getElementById("arc-fill");
+  el.textContent = temp.toFixed(1);
+
+  // Map 0–50 °C → 251–0 dash-offset (full arc = 251 px)
+  const pct    = Math.min(Math.max((temp - 0) / 50, 0), 1);
+  const offset = 251 - pct * 251;
+  arc.style.strokeDashoffset = offset;
+
+  // Colour shift: cool blue → purple → warm orange
+  if (temp < 20)      arc.setAttribute("stroke", "url(#arcCool)");
+  else if (temp < 30) arc.setAttribute("stroke", "url(#arcGrad)");
+  else                arc.setAttribute("stroke", "url(#arcWarm)");
+}
+
+/* ── Humidity ── */
+function updateHumidity(hum) {
+  if (hum == null) return;
+  document.getElementById("hum-big").innerHTML = hum.toFixed(0) + "<span> %</span>";
+  document.getElementById("hum-bar").style.width = Math.min(hum, 100) + "%";
+}
+
+/* ── Stats ── */
+function updateStats(temp) {
+  document.getElementById("stat-min").textContent   = sessMin === Infinity ? "--" : sessMin.toFixed(1) + " °C";
+  document.getElementById("stat-max").textContent   = sessMax === -Infinity ? "--" : sessMax.toFixed(1) + " °C";
+  document.getElementById("stat-count").textContent = count;
+}
+
+/* ── Chart ── */
+function updateChart() {
+  const canvas = document.getElementById("chart-canvas");
+  const ctx    = canvas.getContext("2d");
+  const dpr    = window.devicePixelRatio || 1;
+  const W      = canvas.clientWidth;
+  const H      = canvas.clientHeight;
+  canvas.width  = W * dpr;
+  canvas.height = H * dpr;
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, W, H);
+
+  if (history.length < 2) return;
+
+  const temps  = history.map(d => d.temp);
+  const minT   = Math.min(...temps) - 2;
+  const maxT   = Math.max(...temps) + 2;
+  const pad    = { top: 10, right: 16, bottom: 24, left: 36 };
+  const iW     = W - pad.left - pad.right;
+  const iH     = H - pad.top  - pad.bottom;
+
+  const xOf = (i) => pad.left + (i / (history.length - 1)) * iW;
+  const yOf = (t) => pad.top  + iH - ((t - minT) / (maxT - minT)) * iH;
+
+  // Grid lines
+  ctx.strokeStyle = "rgba(130,110,255,0.08)";
+  ctx.lineWidth   = 1;
+  for (let g = 0; g <= 4; g++) {
+    const y = pad.top + (g / 4) * iH;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(W - pad.right, y);
+    ctx.stroke();
+    const val = maxT - (g / 4) * (maxT - minT);
+    ctx.fillStyle = "rgba(124,122,158,0.7)";
+    ctx.font      = "10px system-ui";
+    ctx.textAlign = "right";
+    ctx.fillText(val.toFixed(1), pad.left - 4, y + 3);
+  }
+
+  // Gradient fill
+  const grad = ctx.createLinearGradient(0, pad.top, 0, H);
+  grad.addColorStop(0,   "rgba(130,110,255,0.35)");
+  grad.addColorStop(1,   "rgba(130,110,255,0.00)");
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), yOf(temps[0]));
+  for (let i = 1; i < history.length; i++) {
+    const cx = (xOf(i - 1) + xOf(i)) / 2;
+    ctx.bezierCurveTo(cx, yOf(temps[i-1]), cx, yOf(temps[i]), xOf(i), yOf(temps[i]));
+  }
+  ctx.lineTo(xOf(history.length - 1), H - pad.bottom);
+  ctx.lineTo(xOf(0), H - pad.bottom);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Line
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), yOf(temps[0]));
+  for (let i = 1; i < history.length; i++) {
+    const cx = (xOf(i - 1) + xOf(i)) / 2;
+    ctx.bezierCurveTo(cx, yOf(temps[i-1]), cx, yOf(temps[i]), xOf(i), yOf(temps[i]));
+  }
+  ctx.strokeStyle = "#826eff";
+  ctx.lineWidth   = 2.5;
+  ctx.stroke();
+
+  // Latest dot
+  const lx = xOf(history.length - 1);
+  const ly = yOf(temps[temps.length - 1]);
+  ctx.beginPath();
+  ctx.arc(lx, ly, 5, 0, Math.PI * 2);
+  ctx.fillStyle   = "#c084fc";
+  ctx.shadowColor = "#c084fc";
+  ctx.shadowBlur  = 10;
+  ctx.fill();
+  ctx.shadowBlur  = 0;
+
+  // X-axis time labels (first, middle, last)
+  ctx.fillStyle = "rgba(124,122,158,0.7)";
+  ctx.font      = "10px system-ui";
+  ctx.textAlign = "center";
+  const showAt  = [0, Math.floor((history.length - 1) / 2), history.length - 1];
+  showAt.forEach(i => {
+    const t = history[i].ts;
+    const label = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    ctx.fillText(label, xOf(i), H - pad.bottom + 14);
+  });
+}
+
+window.addEventListener("resize", updateChart);
+
+/* Add extra gradient defs to the SVG */
+document.addEventListener("DOMContentLoaded", () => {
+  const svg  = document.querySelector(".arc-wrap svg");
+  const defs = svg.querySelector("defs");
+  defs.innerHTML += `
+    <linearGradient id="arcCool" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%"   stop-color="#67e8f9"/>
+      <stop offset="100%" stop-color="#826eff"/>
+    </linearGradient>
+    <linearGradient id="arcWarm" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%"   stop-color="#826eff"/>
+      <stop offset="100%" stop-color="#ff8c6b"/>
+    </linearGradient>`;
+  connect();
+});
+
+/* ── Log ── */
+function addLogEntry(temp, hum, ts) {
+  const list = document.getElementById("log-list");
+
+  // Remove placeholder
+  if (!firstMsg) {
+    firstMsg = true;
+    list.innerHTML = "";
+  }
+
+  const li = document.createElement("li");
+  const time = ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  li.innerHTML = `
+    <span class="log-time">${time}</span>
+    <span class="log-temp">${temp.toFixed(1)} °C</span>
+    ${hum != null ? `<span class="log-hum">${hum.toFixed(0)}% RH</span>` : ""}
+    <span class="log-badge">live</span>`;
+  list.insertBefore(li, list.firstChild);
+
+  // Keep max 50 entries
+  while (list.children.length > 50) list.removeChild(list.lastChild);
+}
+
+function clearLog() {
+  document.getElementById("log-list").innerHTML =
+    `<li style="color:var(--muted);font-size:0.8rem;justify-content:center;padding:16px 0">Log cleared</li>`;
+  firstMsg = false;
+}
+</script>
+</body>
+</html>
